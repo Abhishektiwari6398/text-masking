@@ -1,23 +1,48 @@
+// HeroMaskedVideos.jsx
 import React, { useEffect, useRef, useState } from "react";
+import { motion } from "framer-motion";
 
-const ScrollVideoPage = () => {
+/**
+ * Improved masking:
+ * - Creates an SVG mask in USER SPACE (maskUnits="userSpaceOnUse") so the mask
+ *   lines up exactly with screen pixels.
+ * - Measures the text bounding box and places the mask text at the exact pixel
+ *   position. This ensures only the portion of the text overlapping the videos
+ *   reveals the video underneath.
+ *
+ * Usage:
+ * - Replace video src paths with high-res (4K) sources if available.
+ * - Tune fonts/sizes/positions as needed.
+ */
+
+const HeroMaskedVideos = () => {
   const [scrollProgress, setScrollProgress] = useState(0);
   const [hoveredVideo, setHoveredVideo] = useState(null);
-  const containerRef = useRef(null);
+
+  // Refs for visible videos
   const leftVideoRef = useRef(null);
   const centerVideoRef = useRef(null);
   const rightVideoRef = useRef(null);
+
+  // Refs for masked videos (inside the mask layer)
   const leftMaskVideoRef = useRef(null);
   const centerMaskVideoRef = useRef(null);
   const rightMaskVideoRef = useRef(null);
 
-  const centerVideoSrc = "/videos/1.mp4";
+  // SVG text ref to measure bounding box in pixels
+  const svgTextRef = useRef(null);
+
+  // Mask bbox we compute and apply to the mask (userSpaceOnUse)
+  const [maskBox, setMaskBox] = useState(null);
+
+  // Video sources - use high resolution sources for best quality (4K if you have).
+  const centerVideoSrc = "/videos/1.mp4"; // ideally high-res
   const leftVideoSrc = "/videos/2.mp4";
   const rightVideoSrc = "/videos/3.mp4";
 
+  // ----- Scroll progress handling (used for sequencing/entrance) -----
   useEffect(() => {
     const handleScroll = () => {
-      if (!containerRef.current) return;
       const scrolled = window.scrollY;
       const maxScroll = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
       const progress = Math.min(scrolled / maxScroll, 1);
@@ -28,154 +53,156 @@ const ScrollVideoPage = () => {
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
-  // Video entrance animations
-  const getCenterVideoTransform = () => {
-    if (scrollProgress < 0.1) return { translateY: 100, opacity: 0 };
-    if (scrollProgress < 0.25) {
-      const p = (scrollProgress - 0.1) / 0.15;
-      return { translateY: 100 - p * 100, opacity: p };
-    }
-    return { translateY: 0, opacity: 1 };
-  };
-  
-  const getLeftVideoTransform = () => {
-    if (scrollProgress < 0.25) return { translateY: 100, opacity: 0 };
-    if (scrollProgress < 0.4) {
-      const p = (scrollProgress - 0.25) / 0.15;
-      return { translateY: 100 - p * 100, opacity: p };
-    }
-    return { translateY: 0, opacity: 1 };
-  };
-  
-  const getRightVideoTransform = () => {
-    if (scrollProgress < 0.4) return { translateY: 100, opacity: 0 };
-    if (scrollProgress < 0.55) {
-      const p = (scrollProgress - 0.4) / 0.15;
+  // Entrance transforms - tuned to scrollProgress ranges
+  const getTransformFor = (index) => {
+    // index: 'left' | 'center' | 'right'
+    let enterStart = 0.08;
+    if (index === "center") enterStart = 0.08;
+    if (index === "left") enterStart = 0.25;
+    if (index === "right") enterStart = 0.40;
+
+    const fadeInDur = 0.15;
+    if (scrollProgress < enterStart) return { translateY: 100, opacity: 0 };
+    if (scrollProgress < enterStart + fadeInDur) {
+      const p = (scrollProgress - enterStart) / fadeInDur;
       return { translateY: 100 - p * 100, opacity: p };
     }
     return { translateY: 0, opacity: 1 };
   };
 
-  const centerVideo = getCenterVideoTransform();
-  const leftVideo = getLeftVideoTransform();
-  const rightVideo = getRightVideoTransform();
+  const centerVideo = getTransformFor("center");
+  const leftVideo = getTransformFor("left");
+  const rightVideo = getTransformFor("right");
 
-  const getVideoScale = (id) => (hoveredVideo === id ? 1.04 : 1);
+  // Hover scale
+  const getVideoScale = (id) => (hoveredVideo === id ? 1.035 : 1);
 
-  // Text continuously moves after all videos load (55% onwards)
-  const textStartProgress = 0.55;
-  
-  // Calculate continuous movement - bottom se top tak (improved smooth scrolling)
-  let textTranslateY = 150; // Start from way below screen
-  if (scrollProgress >= textStartProgress) {
-    const progressSinceStart = scrollProgress - textStartProgress;
-    // Smooth continuous scroll from 150vh to -100vh
-    textTranslateY = 150 - (progressSinceStart / (1 - textStartProgress)) * 250;
-  }
-  
-  const textOpacity = scrollProgress >= textStartProgress ? 1 : 0;
+  // ----- Measure SVG text and compute mask box in screen pixels -----
+  useEffect(() => {
+    const computeMaskBox = () => {
+      if (!svgTextRef.current) return;
+      // getBBox works on SVG text nodes
+      const bbox = svgTextRef.current.getBBox(); // in SVG user coords
+      // Because our SVG will use viewBox equal to [0,0, vw, vh], the bbox coordinates
+      // map directly to CSS pixels if the SVG's width/height equals viewport size.
+      setMaskBox({
+        x: bbox.x,
+        y: bbox.y,
+        width: bbox.width,
+        height: bbox.height,
+      });
+    };
 
-  const text = "CRAZYFAMES";
+    computeMaskBox();
+    window.addEventListener("resize", computeMaskBox);
+    // Also recalc after fonts load (text metrics may change)
+    document.fonts && document.fonts.ready.then(computeMaskBox).catch(() => {});
+    return () => window.removeEventListener("resize", computeMaskBox);
+  }, [/* no deps - re-run on resize/fonts */]);
 
-  // Check if videos are visible on screen
+  // ----- Visibility control and basic play/pause of videos -----
   useEffect(() => {
     const checkVisibility = () => {
-      const checkAndControl = (ref, maskRef) => {
-        if (ref.current) {
-          const rect = ref.current.getBoundingClientRect();
-          const isVisible = rect.top < window.innerHeight && rect.bottom > 0;
-          
-          if (isVisible) {
-            ref.current.play().catch(() => {});
-            if (maskRef && maskRef.current) {
-              maskRef.current.play().catch(() => {});
-            }
-          } else {
-            ref.current.pause();
-            if (maskRef && maskRef.current) {
-              maskRef.current.pause();
-            }
-          }
-        }
+      const control = (ref) => {
+        if (!ref?.current) return;
+        const rect = ref.current.getBoundingClientRect();
+        const isVisible = rect.top < window.innerHeight && rect.bottom > 0;
+        try {
+          if (isVisible) ref.current.play().catch(() => {});
+          else ref.current.pause();
+        } catch {}
       };
-
-      checkAndControl(leftVideoRef, leftMaskVideoRef);
-      checkAndControl(centerVideoRef, centerMaskVideoRef);
-      checkAndControl(rightVideoRef, rightMaskVideoRef);
+      control(leftVideoRef);
+      control(centerVideoRef);
+      control(rightVideoRef);
+      control(leftMaskVideoRef);
+      control(centerMaskVideoRef);
+      control(rightMaskVideoRef);
     };
 
     checkVisibility();
-    window.addEventListener("scroll", checkVisibility);
+    window.addEventListener("scroll", checkVisibility, { passive: true });
     window.addEventListener("resize", checkVisibility);
-
     return () => {
       window.removeEventListener("scroll", checkVisibility);
       window.removeEventListener("resize", checkVisibility);
     };
   }, []);
 
-  // Sync mask videos with main videos (improved synchronization)
+  // ----- Sync mask videos with main videos (time) -----
   useEffect(() => {
-    const syncVideos = (mainRef, maskRef) => {
-      if (mainRef.current && maskRef.current) {
-        const syncTime = () => {
-          if (Math.abs(maskRef.current.currentTime - mainRef.current.currentTime) > 0.1) {
+    const sync = (mainRef, maskRef) => {
+      if (!mainRef?.current || !maskRef?.current) return () => {};
+      const onTime = () => {
+        try {
+          if (Math.abs(maskRef.current.currentTime - mainRef.current.currentTime) > 0.05) {
             maskRef.current.currentTime = mainRef.current.currentTime;
           }
-        };
-        
-        const syncPlayback = () => {
-          if (mainRef.current.paused && !maskRef.current.paused) {
-            maskRef.current.pause();
-          } else if (!mainRef.current.paused && maskRef.current.paused) {
-            maskRef.current.play().catch(() => {});
-          }
-        };
-
-        mainRef.current.addEventListener("timeupdate", syncTime);
-        mainRef.current.addEventListener("play", syncPlayback);
-        mainRef.current.addEventListener("pause", syncPlayback);
-        
-        return () => {
-          if (mainRef.current) {
-            mainRef.current.removeEventListener("timeupdate", syncTime);
-            mainRef.current.removeEventListener("play", syncPlayback);
-            mainRef.current.removeEventListener("pause", syncPlayback);
-          }
-        };
-      }
+        } catch {}
+      };
+      const onPlayPause = () => {
+        try {
+          if (mainRef.current.paused) maskRef.current.pause();
+          else maskRef.current.play().catch(() => {});
+        } catch {}
+      };
+      mainRef.current.addEventListener("timeupdate", onTime);
+      mainRef.current.addEventListener("play", onPlayPause);
+      mainRef.current.addEventListener("pause", onPlayPause);
+      return () => {
+        try {
+          mainRef.current.removeEventListener("timeupdate", onTime);
+          mainRef.current.removeEventListener("play", onPlayPause);
+          mainRef.current.removeEventListener("pause", onPlayPause);
+        } catch {}
+      };
     };
 
-    const cleanup1 = syncVideos(leftVideoRef, leftMaskVideoRef);
-    const cleanup2 = syncVideos(centerVideoRef, centerMaskVideoRef);
-    const cleanup3 = syncVideos(rightVideoRef, rightMaskVideoRef);
+    const c1 = sync(leftVideoRef, leftMaskVideoRef);
+    const c2 = sync(centerVideoRef, centerMaskVideoRef);
+    const c3 = sync(rightVideoRef, rightMaskVideoRef);
 
     return () => {
-      cleanup1?.();
-      cleanup2?.();
-      cleanup3?.();
+      c1?.();
+      c2?.();
+      c3?.();
     };
   }, []);
 
+  // text content and sizing (tweak fontSize to suit)
+  const text = "CRAZYFAMES";
+  const fontSize = 180; // tune for your layout
+
+  // Text vertical motion after videos entrance
+  const textStartProgress = 0.55;
+  let textTranslateY = 150;
+  if (scrollProgress >= textStartProgress) {
+    const progressSinceStart = (scrollProgress - textStartProgress) / (1 - textStartProgress);
+    textTranslateY = 150 - progressSinceStart * 250; // from 150 -> -100
+  }
+  const textOpacity = scrollProgress >= textStartProgress ? 1 : 0;
+
+  // ----- Render -----
   return (
-    <div ref={containerRef} className="bg-black text-white overflow-x-hidden relative">
-      <div className="relative min-h-[500vh]">
-        {/* Fixed container for videos */}
-        <div className="fixed inset-0 flex items-center justify-center z-10">
-          {/* Left Video */}
-          <div
-            className="absolute transition-all duration-700 ease-out pointer-events-auto"
+    <div className="bg-black text-white overflow-x-hidden relative">
+      <div style={{ minHeight: "500vh", position: "relative" }}>
+        {/* --- Visible video cards (left, center, right) --- */}
+        <div className="fixed inset-0 flex items-center justify-center z-10 pointer-events-auto">
+          {/* LEFT */}
+          <motion.div
+            className="absolute"
             style={{
-              transform: `translateY(${leftVideo.translateY}%) scale(${getVideoScale("left")})`,
-              opacity: leftVideo.opacity,
-              width: "280px",
-              height: "500px",
+              width: 280,
+              height: 500,
               left: "10%",
               top: "50%",
               marginTop: "-250px",
+              transform: `translateY(${leftVideo.translateY}%) scale(${getVideoScale("left")})`,
+              opacity: leftVideo.opacity,
             }}
-            onMouseEnter={() => setHoveredVideo("left")}
-            onMouseLeave={() => setHoveredVideo(null)}
+            onHoverStart={() => setHoveredVideo("left")}
+            onHoverEnd={() => setHoveredVideo(null)}
+            transition={{ duration: 0.6 }}
           >
             <video
               ref={leftVideoRef}
@@ -183,31 +210,33 @@ const ScrollVideoPage = () => {
               loop
               muted
               playsInline
+              preload="auto"
               style={{
-                width: "280px",
-                height: "500px",
+                width: "100%",
+                height: "100%",
                 objectFit: "cover",
-                borderRadius: "20px",
-                boxShadow: "0 25px 50px rgba(0,0,0,0.7)",
+                borderRadius: 20,
+                boxShadow: "0 18px 40px rgba(0,0,0,0.6)",
               }}
             />
-          </div>
+          </motion.div>
 
-          {/* Center Video */}
-          <div
-            className="absolute transition-all duration-700 ease-out pointer-events-auto"
+          {/* CENTER */}
+          <motion.div
+            className="absolute"
             style={{
+              width: 350,
+              height: 620,
+              left: "50%",
+              marginLeft: -175,
+              top: "50%",
+              marginTop: -310,
               transform: `translateY(${centerVideo.translateY}%) scale(${getVideoScale("center")})`,
               opacity: centerVideo.opacity,
-              width: "350px",
-              height: "620px",
-              left: "50%",
-              marginLeft: "-175px",
-              top: "50%",
-              marginTop: "-310px",
             }}
-            onMouseEnter={() => setHoveredVideo("center")}
-            onMouseLeave={() => setHoveredVideo(null)}
+            onHoverStart={() => setHoveredVideo("center")}
+            onHoverEnd={() => setHoveredVideo(null)}
+            transition={{ duration: 0.6 }}
           >
             <video
               ref={centerVideoRef}
@@ -215,30 +244,32 @@ const ScrollVideoPage = () => {
               loop
               muted
               playsInline
+              preload="auto"
               style={{
-                width: "350px",
-                height: "620px",
+                width: "100%",
+                height: "100%",
                 objectFit: "cover",
-                borderRadius: "24px",
-                boxShadow: "0 30px 60px rgba(0,0,0,0.8)",
+                borderRadius: 24,
+                boxShadow: "0 24px 60px rgba(0,0,0,0.7)",
               }}
             />
-          </div>
+          </motion.div>
 
-          {/* Right Video */}
-          <div
-            className="absolute transition-all duration-700 ease-out pointer-events-auto"
+          {/* RIGHT */}
+          <motion.div
+            className="absolute"
             style={{
-              transform: `translateY(${rightVideo.translateY}%) scale(${getVideoScale("right")})`,
-              opacity: rightVideo.opacity,
-              width: "280px",
-              height: "500px",
+              width: 280,
+              height: 500,
               right: "10%",
               top: "50%",
-              marginTop: "-200px",
+              marginTop: -250,
+              transform: `translateY(${rightVideo.translateY}%) scale(${getVideoScale("right")})`,
+              opacity: rightVideo.opacity,
             }}
-            onMouseEnter={() => setHoveredVideo("right")}
-            onMouseLeave={() => setHoveredVideo(null)}
+            onHoverStart={() => setHoveredVideo("right")}
+            onHoverEnd={() => setHoveredVideo(null)}
+            transition={{ duration: 0.6 }}
           >
             <video
               ref={rightVideoRef}
@@ -246,215 +277,216 @@ const ScrollVideoPage = () => {
               loop
               muted
               playsInline
+              preload="auto"
               style={{
-                width: "280px",
-                height: "500px",
+                width: "100%",
+                height: "100%",
                 objectFit: "cover",
-                borderRadius: "20px",
-                boxShadow: "0 25px 50px rgba(0,0,0,0.7)",
+                borderRadius: 20,
+                boxShadow: "0 18px 40px rgba(0,0,0,0.6)",
               }}
             />
-          </div>
+          </motion.div>
         </div>
 
-        {/* Enhanced Text with Video Masking - 4K Quality */}
-        {scrollProgress >= textStartProgress && (
-          <div
-            className="fixed inset-0 pointer-events-none z-20"
+        {/* --- Text + Mask Layer --- */}
+        {/* The SVG sits full-viewport; text is centered. We compute bbox so mask uses userSpaceOnUse */}
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 20,
+            pointerEvents: "none",
+            opacity: textOpacity,
+            transition: "opacity 0.35s ease",
+          }}
+        >
+          <motion.div
             style={{
-              opacity: textOpacity,
-              willChange: "transform",
+              position: "absolute",
+              top: "50%",
+              left: "50%",
+              transform: `translate(-50%, -50%) translateY(${textTranslateY}vh)`,
+              width: "100vw",
+              height: "100vh",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
             }}
+            transition={{ ease: "easeOut", duration: 0.7 }}
           >
-            <div
-              style={{
-                position: "absolute",
-                top: "50%",
-                left: "50%",
-                transform: `translate(-50%, -50%) translateY(${textTranslateY}vh)`,
-                width: "100vw",
-                height: "100vh",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
+            <svg
+              width="100vw"
+              height="100vh"
+              viewBox={`0 0 ${window.innerWidth || 1920} ${window.innerHeight || 1080}`}
+              preserveAspectRatio="xMidYMid slice"
+              xmlns="http://www.w3.org/2000/svg"
             >
-              <svg
-                viewBox="0 0 2000 1000"
-                xmlns="http://www.w3.org/2000/svg"
-                style={{ 
-                  width: "100vw",
-                  height: "100vh",
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
+              <defs>
+                {/* mask in user-space so we can precisely control where the text reveals */}
+                <mask id="textMask" maskUnits="userSpaceOnUse">
+                  {/* black everywhere (hidden) */}
+                  <rect
+                    x="0"
+                    y="0"
+                    width={window.innerWidth || 1920}
+                    height={window.innerHeight || 1080}
+                    fill="black"
+                  />
+                  {/* white text area will reveal the content underneath */}
+                  <text
+                    ref={svgTextRef}
+                    x={(window.innerWidth || 1920) / 2}
+                    y={(window.innerHeight || 1080) / 2}
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                    fontSize={fontSize}
+                    fontWeight="900"
+                    letterSpacing={-8}
+                    fontFamily="Impact, Arial Black, sans-serif"
+                    fill="white"
+                    style={{ paintOrder: "stroke" }}
+                  >
+                    {text}
+                  </text>
+                </mask>
+              </defs>
+
+              {/* Base white text (visible where no video is present) */}
+              <text
+                x={(window.innerWidth || 1920) / 2}
+                y={(window.innerHeight || 1080) / 2}
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fontSize={fontSize}
+                fontWeight="900"
+                letterSpacing={-8}
+                fontFamily="Impact, Arial Black, sans-serif"
+                fill="white"
+                style={{
+                  filter: "drop-shadow(0 10px 20px rgba(0,0,0,0.45))",
                 }}
-                preserveAspectRatio="xMidYMid slice"
               >
-                <defs>
-                  {/* High quality text mask */}
-                  <mask id="textMask">
-                    <rect width="2000" height="1000" fill="black" />
-                    <text
-                      x="1000"
-                      y="500"
-                      textAnchor="middle"
-                      dominantBaseline="middle"
-                      fill="white"
-                      fontSize="280"
-                      fontWeight="900"
-                      letterSpacing="-10"
-                      fontFamily="Impact, Arial Black, sans-serif"
-                    >
-                      {text}
-                    </text>
-                  </mask>
+                {text}
+              </text>
 
-                  {/* Clip path for crisp edges */}
-                  <clipPath id="textClip">
-                    <text
-                      x="1000"
-                      y="500"
-                      textAnchor="middle"
-                      dominantBaseline="middle"
-                      fontSize="280"
-                      fontWeight="900"
-                      letterSpacing="-10"
-                      fontFamily="Impact, Arial Black, sans-serif"
-                    >
-                      {text}
-                    </text>
-                  </clipPath>
-                </defs>
-
-                {/* Base white text - ye dikhega jahan video nahi hai */}
-                <text
-                  x="1000"
-                  y="500"
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  fill="white"
-                  fontSize="280"
-                  fontWeight="900"
-                  letterSpacing="-10"
-                  fontFamily="Impact, Arial Black, sans-serif"
+              {/* Masked video layer: we put videos inside a <foreignObject> and apply the mask */}
+              <foreignObject
+                x="0"
+                y="0"
+                width={window.innerWidth || 1920}
+                height={window.innerHeight || 1080}
+                mask="url(#textMask)"
+              >
+                <div
+                  xmlns="http://www.w3.org/1999/xhtml"
                   style={{
-                    filter: "drop-shadow(0 8px 16px rgba(0,0,0,0.3))",
+                    width: "100%",
+                    height: "100%",
+                    position: "relative",
+                    overflow: "hidden",
                   }}
                 >
-                  {text}
-                </text>
-
-                {/* Videos masked by text - HIGH QUALITY */}
-                <foreignObject
-                  x="0"
-                  y="0"
-                  width="2000"
-                  height="1000"
-                  mask="url(#textMask)"
-                  clipPath="url(#textClip)"
-                >
+                  {/* Masked LEFT video - same transforms/positions as visible one */}
                   <div
-                    xmlns="http://www.w3.org/1999/xhtml"
                     style={{
-                      width: "100vw",
-                      height: "100vh",
-                      position: "relative",
-                      overflow: "hidden",
+                      position: "absolute",
+                      left: "10%",
+                      top: "50%",
+                      transform: `translateY(-50%) translateY(${leftVideo.translateY}%) scale(${getVideoScale(
+                        "left"
+                      )})`,
+                      width: 280,
+                      height: 500,
+                      opacity: leftVideo.opacity,
+                      transition: "all 0.7s ease-out",
                     }}
                   >
-                    {/* Left Video for masking */}
-                    <div
+                    <video
+                      ref={leftMaskVideoRef}
+                      src={leftVideoSrc}
+                      loop
+                      muted
+                      playsInline
+                      preload="auto"
                       style={{
-                        position: "absolute",
-                        left: "10%",
-                        top: "50%",
-                        transform: `translateY(-50%) translateY(${leftVideo.translateY}%) scale(${getVideoScale("left")})`,
-                        width: "280px",
-                        height: "500px",
-                        opacity: leftVideo.opacity,
-                        transition: "all 0.7s ease-out",
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        borderRadius: 20,
                       }}
-                    >
-                      <video
-                        ref={leftMaskVideoRef}
-                        src={leftVideoSrc}
-                        loop
-                        muted
-                        playsInline
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "cover",
-                          borderRadius: "20px",
-                        }}
-                      />
-                    </div>
-
-                    {/* Center Video for masking */}
-                    <div
-                      style={{
-                        position: "absolute",
-                        left: "50%",
-                        top: "50%",
-                        transform: `translate(-50%, -50%) translateY(${centerVideo.translateY}%) scale(${getVideoScale("center")})`,
-                        width: "350px",
-                        height: "620px",
-                        opacity: centerVideo.opacity,
-                        transition: "all 0.7s ease-out",
-                      }}
-                    >
-                      <video
-                        ref={centerMaskVideoRef}
-                        src={centerVideoSrc}
-                        loop
-                        muted
-                        playsInline
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "cover",
-                          borderRadius: "24px",
-                        }}
-                      />
-                    </div>
-
-                    {/* Right Video for masking */}
-                    <div
-                      style={{
-                        position: "absolute",
-                        right: "10%",
-                        top: "50%",
-                        transform: `translateY(-50%) translateY(${rightVideo.translateY}%) scale(${getVideoScale("right")})`,
-                        width: "280px",
-                        height: "500px",
-                        opacity: rightVideo.opacity,
-                        transition: "all 0.7s ease-out",
-                      }}
-                    >
-                      <video
-                        ref={rightMaskVideoRef}
-                        src={rightVideoSrc}
-                        loop
-                        muted
-                        playsInline
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "cover",
-                          borderRadius: "20px",
-                        }}
-                      />
-                    </div>
+                    />
                   </div>
-                </foreignObject>
-              </svg>
-            </div>
-          </div>
-        )}
+
+                  {/* Masked CENTER video */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: "50%",
+                      top: "50%",
+                      transform: `translate(-50%, -50%) translateY(${centerVideo.translateY}%) scale(${getVideoScale(
+                        "center"
+                      )})`,
+                      width: 350,
+                      height: 620,
+                      opacity: centerVideo.opacity,
+                      transition: "all 0.7s ease-out",
+                    }}
+                  >
+                    <video
+                      ref={centerMaskVideoRef}
+                      src={centerVideoSrc}
+                      loop
+                      muted
+                      playsInline
+                      preload="auto"
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        borderRadius: 24,
+                      }}
+                    />
+                  </div>
+
+                  {/* Masked RIGHT video */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      right: "10%",
+                      top: "50%",
+                      transform: `translateY(-50%) translateY(${rightVideo.translateY}%) scale(${getVideoScale(
+                        "right"
+                      )})`,
+                      width: 280,
+                      height: 500,
+                      opacity: rightVideo.opacity,
+                      transition: "all 0.7s ease-out",
+                    }}
+                  >
+                    <video
+                      ref={rightMaskVideoRef}
+                      src={rightVideoSrc}
+                      loop
+                      muted
+                      playsInline
+                      preload="auto"
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        borderRadius: 20,
+                      }}
+                    />
+                  </div>
+                </div>
+              </foreignObject>
+            </svg>
+          </motion.div>
+        </div>
       </div>
     </div>
   );
 };
 
-export default ScrollVideoPage;
+export default HeroMaskedVideos;
